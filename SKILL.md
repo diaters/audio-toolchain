@@ -18,7 +18,7 @@ Repo: `https://github.com/diaters/audio-toolchain`
 2. **Single active Colab session (anti-abuse)**: Never open more than **1 active Colab session** at any time. Always run `colab sessions` first; if any session is active, stop it (`colab stop -s <name>` or `colab stop --all`) before creating a new one. Keep ASR (`atc-asr`) and TTS (`atc-tts`) in separate sessions to avoid dependency conflicts (e.g., CosyVoice 3 pins `transformers==4.51.3`).
 3. **Release immediately**: Immediately after downloading outputs from the VM, run `colab stop -s <name>` to release the GPU and save compute units (unless the user explicitly asks to keep the session alive for multi-turn debugging).
 4. **Local pre-validation for TTS**: Always run `atc validate-tts <script> --voices <voices.yaml>` locally before provisioning a Colab GPU for TTS.
-5. **GPU default & fallback**: Default to `--gpu L4`. If `colab new` fails with HTTP 400 / quota error, fall back to `--gpu T4`.
+5. **GPU default & upgrade**: Default to `--gpu T4` (best CU efficiency for 0.5B sequential inference; ~4.2 GB VRAM peak). Only switch to `--gpu L4` when explicitly requested for larger models, native `bfloat16`, or high-concurrency batching.
 6. **Remote workspace layout**: Default VM-local workspace root is `/content/audio_toolchain_work` (override with `--root` / `WORK_ROOT`). Model weights are downloaded from HuggingFace directly to the VM's local cache.
 
 ## 2. End-to-End Workflows (`colab ssh`)
@@ -35,8 +35,8 @@ colab sessions
 # If any stale session exists:
 # colab stop --all
 
-# 1) Provision GPU session (default L4; fallback to T4 on quota error)
-colab new -s atc-asr --gpu L4
+# 1) Provision GPU session (default T4)
+colab new -s atc-asr --gpu T4
 
 # 2) Bootstrap FunASR environment on the VM (idempotent)
 colab ssh -s atc-asr -- bash -s < scripts/setup_asr.sh
@@ -80,7 +80,7 @@ atc validate-tts ./ep001_out.md --voices ./voices/voices.yaml
 # 1) Enforce single-session rule and provision GPU session
 colab sessions
 # colab stop --all  # if any active session exists
-colab new -s atc-tts --gpu L4
+colab new -s atc-tts --gpu T4
 
 # 2) Bootstrap CosyVoice 3 environment and download weights (idempotent)
 colab ssh -s atc-tts -- bash -s < scripts/setup_tts.sh

@@ -80,7 +80,7 @@ atc --root ./work new-asr \
 
 ```bash
 colab sessions
-colab new -s atc-asr --gpu L4
+colab new -s atc-asr --gpu T4
 colab ssh -s atc-asr -- bash -s < scripts/setup_asr.sh
 colab upload -s atc-asr ./ep001.mp3 /content/audio_toolchain_work/asr/inbox/ep001.mp3
 colab ssh -s atc-asr -- atc asr /content/audio_toolchain_work/asr/inbox/ep001.mp3 \
@@ -95,7 +95,7 @@ colab stop -s atc-asr
 
 ```bash
 colab sessions
-colab new -s atc-tts --gpu L4
+colab new -s atc-tts --gpu T4
 colab ssh -s atc-tts -- bash -s < scripts/setup_tts.sh
 colab upload -s atc-tts ./ep001_out.md /content/audio_toolchain_work/tts/inbox/ep001_out.md
 colab ssh -s atc-tts -- atc tts /content/audio_toolchain_work/tts/inbox/ep001_out.md \
