@@ -58,7 +58,8 @@ atc --root <ROOT> new-asr \
 # 3) Validate a TTS script before uploading/running on Colab
 atc validate-tts <SCRIPT_PATH> --voices <ROOT>/tts/voices/voices.yaml
 
-# 4) Execute queues (normally run inside Colab GPU runtime)
+# 4) Execute queues — COLAB ONLY (do NOT run these on the local machine)
+# Run via the Colab Pro notebooks listed in Section 4.
 atc --root <ROOT> run-asr --device cuda:0
 atc --root <ROOT> run-tts
 ```
@@ -118,6 +119,8 @@ Set `AUTO_DISCONNECT = True` in cell 1 for unattended batch runs so Colab Pro co
 
 ## 6. Agent Guidelines
 
+- **Colab-only inference (hard rule)**: Do **NOT** install GPU/model dependencies (`funasr`, `CosyVoice`, `torch`, `modelscope`) locally, and do **NOT** run `atc run-asr` or `atc run-tts` on the local machine. All transcription and speech synthesis must execute inside the corresponding Google Colab Pro (L4) notebook.
+- **Local agent scope**: Only run lightweight local commands (`atc init`, `atc new-asr`, `atc validate-tts`), prepare/upload files into Google Drive `inbox/`, and read finished artifacts from `outputs/`.
 - Never combine FunASR and CosyVoice 3 into one Colab runtime; keep them in their separate notebooks to avoid dependency conflicts.
 - Always run `atc validate-tts` locally before asking the user to spend Colab compute units on a TTS script.
 - On job failure, inspect `<ROOT>/{asr,tts}/failed/<job_id>.error.txt` rather than re-running blindly.
