@@ -14,10 +14,21 @@ from audio_toolchain.schemas import ASRJob, SUPPORTED_AUDIO_EXTENSIONS, dump_jso
 from .downloader import resolve_asr_audio
 from .formatter import format_markdown, format_srt, parse_funasr_result
 
-DEFAULT_ASR_MODEL = "paraformer-zh"
-DEFAULT_VAD_MODEL = "fsmn-vad"
-DEFAULT_PUNC_MODEL = "ct-punc"
-DEFAULT_SPK_MODEL = "cam++"
+DEFAULT_ASR_MODEL_HF = "funasr/paraformer-zh"
+DEFAULT_VAD_MODEL_HF = "funasr/fsmn-vad"
+DEFAULT_PUNC_MODEL_HF = "funasr/ct-punc"
+DEFAULT_SPK_MODEL_HF = "funasr/campplus"
+
+DEFAULT_ASR_MODEL_MS = "paraformer-zh"
+DEFAULT_VAD_MODEL_MS = "fsmn-vad"
+DEFAULT_PUNC_MODEL_MS = "ct-punc"
+DEFAULT_SPK_MODEL_MS = "cam++"
+
+# Backwards-compatible aliases
+DEFAULT_ASR_MODEL = DEFAULT_ASR_MODEL_HF
+DEFAULT_VAD_MODEL = DEFAULT_VAD_MODEL_HF
+DEFAULT_PUNC_MODEL = DEFAULT_PUNC_MODEL_HF
+DEFAULT_SPK_MODEL = DEFAULT_SPK_MODEL_HF
 
 
 def load_hotwords(hotwords_file: Path | None, extra_hotwords: list[str] | None = None) -> str:
@@ -46,17 +57,25 @@ class FunASRRunner:
         self,
         paths: WorkspacePaths,
         *,
-        asr_model: str = DEFAULT_ASR_MODEL,
-        vad_model: str = DEFAULT_VAD_MODEL,
-        punc_model: str = DEFAULT_PUNC_MODEL,
-        spk_model: str = DEFAULT_SPK_MODEL,
+        hub: str = "hf",
+        asr_model: str | None = None,
+        vad_model: str | None = None,
+        punc_model: str | None = None,
+        spk_model: str | None = None,
         device: str = "cuda:0",
     ) -> None:
         self.paths = paths
-        self.asr_model = asr_model
-        self.vad_model = vad_model
-        self.punc_model = punc_model
-        self.spk_model = spk_model
+        self.hub = hub.lower().strip()
+        if self.hub == "hf":
+            self.asr_model = asr_model or DEFAULT_ASR_MODEL_HF
+            self.vad_model = vad_model or DEFAULT_VAD_MODEL_HF
+            self.punc_model = punc_model or DEFAULT_PUNC_MODEL_HF
+            self.spk_model = spk_model or DEFAULT_SPK_MODEL_HF
+        else:
+            self.asr_model = asr_model or DEFAULT_ASR_MODEL_MS
+            self.vad_model = vad_model or DEFAULT_VAD_MODEL_MS
+            self.punc_model = punc_model or DEFAULT_PUNC_MODEL_MS
+            self.spk_model = spk_model or DEFAULT_SPK_MODEL_MS
         self.device = device
         self._model_with_spk: Any = None
         self._model_no_spk: Any = None
@@ -76,6 +95,7 @@ class FunASRRunner:
                     vad_model=self.vad_model,
                     punc_model=self.punc_model,
                     spk_model=self.spk_model,
+                    hub=self.hub,
                     device=self.device,
                     disable_update=True,
                 )
@@ -85,6 +105,7 @@ class FunASRRunner:
                 model=self.asr_model,
                 vad_model=self.vad_model,
                 punc_model=self.punc_model,
+                hub=self.hub,
                 device=self.device,
                 disable_update=True,
             )

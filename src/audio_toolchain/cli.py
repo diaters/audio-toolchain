@@ -87,7 +87,7 @@ def _cmd_run_asr(args: argparse.Namespace) -> int:
     from audio_toolchain.asr.runner import FunASRRunner
 
     paths = WorkspacePaths.from_root(args.root)
-    runner = FunASRRunner(paths, device=args.device)
+    runner = FunASRRunner(paths, device=args.device, hub=args.hub)
     results = runner.process_inbox()
     print(json.dumps(results, ensure_ascii=False, indent=2))
     return 0 if all(r["status"] == "done" for r in results) else 1
@@ -135,6 +135,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_run_asr = sub.add_parser("run-asr", help="Process all pending jobs in asr/inbox using FunASR.")
     p_run_asr.add_argument("--device", default="cuda:0", help="Torch device (default: cuda:0).")
+    p_run_asr.add_argument(
+        "--hub",
+        default="hf",
+        choices=["hf", "ms"],
+        help="Model download hub: hf (HuggingFace, fast on Colab) or ms (ModelScope).",
+    )
     p_run_asr.set_defaults(func=_cmd_run_asr)
 
     p_run_tts = sub.add_parser(
