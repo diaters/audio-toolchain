@@ -1,18 +1,93 @@
-"""CosyVoice 3 runner with per-segment caching/resume and Google Drive queue processing."""
+"""CosyVoice 3 runner with preflight checks, atomic segment caching, and queue recovery."""
 
 from __future__ import annotations
 
 import hashlib
+import importlib.machinery
+import importlib.util
+import os
 import shutil
+import sys
 import traceback
+import types
+import wave
 from pathlib import Path
 from typing import Any
 
 from audio_toolchain.paths import WorkspacePaths
+from audio_toolchain.queue import (
+    list_queue_items,
+    recover_processing as _recover_processing,
+    retry_failed as _retry_failed,
+    safe_move,
+    tts_queue,
+    write_session_log,
+)
 from audio_toolchain.schemas import TTSScript, TTSSegment, VoiceProfile, VoiceRegistry, dump_json
 
 from .audio_post import stitch_podcast_audio
 from .script_parser import parse_tts_script
+
+COSYVOICE3_REQUIRED_FILES = ("cosyvoice3.yaml", "llm.pt", "flow.pt", "hift.pt")
+
+
+def is_cosyvoice_model_complete(model_dir: Path) -> tuple[bool, list[str]]:
+    """Verify that `model_dir` contains all required non-empty CosyVoice 3 files."""
+    missing: list[str] = []
+    if not model_dir.exists() or not model_dir.is_dir():
+        return False, list(COSYVOICE3_REQUIRED_FILES)
+    for rel in COSYVOICE3_REQUIRED_FILES:
+        f = model_dir / rel
+        if not f.is_file() or f.stat().st_size == 0:
+            missing.append(rel)
+    return len(missing) == 0, missing
+
+
+def _ensure_modelscope_shim(model_dir: Path) -> bool:
+    """Install a minimal `modelscope` stub when running HF-only without `modelscope`.
+
+    Returns True if a shim was installed, False if `modelscope` is already available.
+    """
+    if "modelscope" in sys.modules:
+        return False
+    if importlib.util.find_spec("modelscope") is not None:
+        return False
+
+    shim = types.ModuleType("modelscope")
+    shim.__spec__ = importlib.machinery.ModuleSpec("modelscope", loader=None)
+
+    def _snapshot_download(
+        model_id: str,
+        *,
+        local_dir: str | None = None,
+        cache_dir: str | None = None,
+        **_: Any,
+    ) -> str:
+        candidate = Path(local_dir) if local_dir else model_dir
+        if candidate.is_dir():
+            return str(candidate)
+        if local_dir is None and model_dir.is_dir():
+            return str(model_dir)
+        raise RuntimeError(
+            "modelscope is not installed (HF-only mode) and no local CosyVoice model "
+            f"directory was found for '{model_id}'. Download the weights via HuggingFace "
+            "or install `modelscope`."
+        )
+
+    shim.snapshot_download = _snapshot_download  # type: ignore[attr-defined]
+    sys.modules["modelscope"] = shim
+    return True
+
+
+def _is_valid_wav(path: Path) -> bool:
+    """Return True if `path` is a readable non-empty WAV file."""
+    try:
+        if not path.is_file() or path.stat().st_size <= 44:
+            return False
+        with wave.open(str(path), "rb") as wf:
+            return wf.getnframes() > 0 and wf.getframerate() > 0
+    except Exception:
+        return False
 
 
 def _segment_cache_key(segment: TTSSegment, voice: VoiceProfile, model_name: str) -> str:
@@ -39,22 +114,53 @@ class CosyVoice3Runner:
         *,
         model_dir: str | Path | None = None,
         fp16: bool = True,
+        strict_voices: bool = False,
     ) -> None:
         self.paths = paths
         self.paths.ensure_dirs()
         self.model_dir = Path(model_dir) if model_dir else (paths.cache_cosyvoice / "Fun-CosyVoice3-0.5B")
         self.fp16 = fp16
+        self.strict_voices = strict_voices
         self._model: Any = None
         self._sample_rate: int = 24000
 
     def _get_model(self) -> Any:
         if self._model is not None:
             return self._model
+        _ensure_modelscope_shim(self.model_dir)
         from cosyvoice.cli.cosyvoice import AutoModel  # type: ignore[import-not-found]
 
         self._model = AutoModel(model_dir=str(self.model_dir), fp16=self.fp16)
         self._sample_rate = int(getattr(self._model, "sample_rate", 24000))
         return self._model
+
+    def preflight(self, *, load_model: bool = True) -> dict[str, Any]:
+        """Validate environment, voices registry, and model completeness before touching inbox."""
+        if not shutil.which("ffmpeg"):
+            raise RuntimeError("ffmpeg is required for TTS post-processing but was not found on PATH.")
+
+        registry = VoiceRegistry.from_file(self.paths.voices_manifest())
+        if not registry.voices:
+            raise RuntimeError(
+                f"No voices configured in {self.paths.voices_manifest()}. "
+                "Add at least one reference voice before running TTS."
+            )
+
+        complete, missing = is_cosyvoice_model_complete(self.model_dir)
+        if not complete:
+            raise FileNotFoundError(
+                f"CosyVoice 3 model directory is incomplete ({self.model_dir}); "
+                f"missing or empty files: {missing}"
+            )
+
+        if load_model:
+            self._get_model()
+
+        return {
+            "model_dir": str(self.model_dir),
+            "voices": sorted(registry.voices.keys()),
+            "model_loaded": self._model is not None,
+        }
 
     def _resolve_prompt_audio(self, profile: VoiceProfile) -> Path:
         p = Path(profile.prompt_audio)
@@ -71,10 +177,13 @@ class CosyVoice3Runner:
         segment: TTSSegment,
         voice: VoiceProfile,
         out_wav: Path,
-    ) -> Path:
-        """Synthesize a single segment with CosyVoice 3 (uses cached WAV if present)."""
-        if out_wav.exists() and out_wav.stat().st_size > 1000:
-            return out_wav
+    ) -> tuple[Path, bool]:
+        """Synthesize a single segment with CosyVoice 3 atomically (returns path, cache_hit)."""
+        if out_wav.exists():
+            if _is_valid_wav(out_wav):
+                return out_wav, True
+            print(f"[cache] removing corrupted segment cache: {out_wav.name}")
+            out_wav.unlink(missing_ok=True)
 
         import torch  # type: ignore[import-not-found]
         import torchaudio  # type: ignore[import-not-found]
@@ -117,8 +226,17 @@ class CosyVoice3Runner:
             raise RuntimeError(f"CosyVoice 3 returned no audio for text: {segment.text[:40]}")
         full_wav = torch.cat(waveforms, dim=-1)
         out_wav.parent.mkdir(parents=True, exist_ok=True)
-        torchaudio.save(str(out_wav), full_wav.cpu(), self._sample_rate)
-        return out_wav
+        tmp_wav = out_wav.with_name(f".{out_wav.name}.tmp.wav")
+        try:
+            torchaudio.save(str(tmp_wav), full_wav.cpu(), self._sample_rate)
+            if not _is_valid_wav(tmp_wav):
+                raise RuntimeError(f"Synthesized WAV is invalid or empty: {tmp_wav}")
+            os.replace(tmp_wav, out_wav)
+        except Exception:
+            if tmp_wav.exists():
+                tmp_wav.unlink(missing_ok=True)
+            raise
+        return out_wav, False
 
     def run_script(
         self,
@@ -132,18 +250,27 @@ class CosyVoice3Runner:
         job_cache_dir = self.paths.tts_segments_cache / script.job_id
         job_cache_dir.mkdir(parents=True, exist_ok=True)
 
+        # Pre-resolve all voices and prompt audio files before spending GPU time.
+        resolved_voices: list[VoiceProfile] = []
+        for seg in script.segments:
+            voice_id = script.resolve_voice_id(seg)
+            voice = voice_registry.resolve(voice_id, strict=self.strict_voices)
+            self._resolve_prompt_audio(voice)
+            resolved_voices.append(voice)
+
         seg_wavs: list[Path] = []
         pauses_ms: list[int] = []
         model_tag = self.model_dir.name
+        total = len(script.segments)
 
-        for idx, seg in enumerate(script.segments):
-            voice_id = script.resolve_voice_id(seg)
-            voice = voice_registry.resolve(voice_id)
+        for idx, (seg, voice) in enumerate(zip(script.segments, resolved_voices)):
             key = _segment_cache_key(seg, voice, model_tag)
             seg_path = job_cache_dir / f"{idx:04d}_{key}.wav"
             if not use_cache and seg_path.exists():
                 seg_path.unlink()
-            self._synthesize_segment(seg, voice, seg_path)
+            _, cached = self._synthesize_segment(seg, voice, seg_path)
+            status = "cached" if cached else "synthesized"
+            print(f"[{script.job_id}] ({idx + 1}/{total}) {status}: {seg.speaker} ({len(seg.text)} chars)")
             seg_wavs.append(seg_path)
             pauses_ms.append(seg.pause_after_ms)
 
@@ -166,25 +293,51 @@ class CosyVoice3Runner:
             "script": manifest_path,
         }
 
-    def process_inbox(self, *, use_cache: bool = True) -> list[dict[str, Any]]:
+    def process_inbox(
+        self,
+        *,
+        use_cache: bool = True,
+        recover_processing: bool = True,
+        retry_failed: bool = False,
+    ) -> list[dict[str, Any]]:
         """Process all pending `.md`, `.json`, `.yaml` scripts in `tts/inbox`."""
         self.paths.ensure_dirs()
+        queue = tts_queue(self.paths)
+        recovered = _recover_processing(queue) if recover_processing else []
+        requeued = _retry_failed(queue) if retry_failed else []
+        if recovered:
+            print(f"[tts] recovered from processing/: {recovered}")
+        if requeued:
+            print(f"[tts] requeued from failed/: {requeued}")
+
+        candidates = list_queue_items(queue.inbox, queue.extensions)
+        if not candidates:
+            return []
+
+        try:
+            self.preflight(load_model=True)
+        except Exception as exc:
+            write_session_log(
+                self.paths.root / "tts",
+                {
+                    "pipeline": "tts",
+                    "status": "preflight_failed",
+                    "error": str(exc),
+                    "recovered": recovered,
+                    "requeued": requeued,
+                    "results": [],
+                },
+            )
+            raise
+
         registry = VoiceRegistry.from_file(self.paths.voices_manifest())
-        candidates = sorted(
-            p
-            for p in self.paths.tts_inbox.iterdir()
-            if p.is_file()
-            and not p.name.startswith(".")
-            and p.suffix.lower() in {".md", ".markdown", ".json", ".yaml", ".yml"}
-        )
         results: list[dict[str, Any]] = []
         for entry in candidates:
-            work_item = self.paths.tts_processing / entry.name
-            shutil.move(str(entry), str(work_item))
+            work_item = safe_move(entry, queue.processing, overwrite=True)
             try:
                 script = parse_tts_script(work_item)
                 outputs = self.run_script(script, registry=registry, use_cache=use_cache)
-                shutil.move(str(work_item), str(self.paths.tts_done / entry.name))
+                safe_move(work_item, queue.done, overwrite=True)
                 results.append(
                     {
                         "job_id": script.job_id,
@@ -193,8 +346,19 @@ class CosyVoice3Runner:
                     }
                 )
             except Exception as exc:
-                err_log = self.paths.tts_failed / f"{entry.stem}.error.txt"
+                err_log = queue.failed / f"{entry.stem}.error.txt"
                 err_log.write_text(traceback.format_exc(), encoding="utf-8")
-                shutil.move(str(work_item), str(self.paths.tts_failed / entry.name))
+                safe_move(work_item, queue.failed, overwrite=True)
                 results.append({"job_id": entry.stem, "status": "failed", "error": str(exc)})
+
+        write_session_log(
+            self.paths.root / "tts",
+            {
+                "pipeline": "tts",
+                "status": "completed" if all(r["status"] == "done" for r in results) else "completed_with_errors",
+                "recovered": recovered,
+                "requeued": requeued,
+                "results": results,
+            },
+        )
         return results

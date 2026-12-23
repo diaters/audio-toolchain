@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -18,12 +19,26 @@ def _require_ffmpeg() -> str:
 
 def _run_ffmpeg(args: list[str]) -> None:
     ffmpeg = _require_ffmpeg()
-    subprocess.run(
-        [ffmpeg, "-y", *args],
-        check=True,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.PIPE,
-    )
+    try:
+        subprocess.run(
+            [ffmpeg, "-y", *args],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+        )
+    except subprocess.CalledProcessError as exc:
+        stderr_text = ""
+        if exc.stderr:
+            raw = (
+                exc.stderr.decode("utf-8", errors="replace")
+                if isinstance(exc.stderr, (bytes, bytearray))
+                else str(exc.stderr)
+            )
+            tail = "\n".join(raw.splitlines()[-20:])
+            stderr_text = f"\nffmpeg stderr:\n{tail}" if tail else ""
+        raise RuntimeError(
+            f"ffmpeg failed with exit code {exc.returncode} (args: {' '.join(args[:8])}...){stderr_text}"
+        ) from exc
 
 
 def normalize_clip(src: Path, dest: Path, *, sample_rate: int, gain_db: float = 0.0) -> Path:
@@ -152,7 +167,16 @@ def stitch_podcast_audio(
         if post.output_format == "mp3"
         else ["-c:a", "pcm_s16le"]
     )
-    _run_ffmpeg(["-i", str(stitched_raw), "-af", af, *codec_args, str(output_path)])
+    tmp_out = output_path.with_name(f".{output_path.name}.tmp.{post.output_format}")
+    try:
+        _run_ffmpeg(["-i", str(stitched_raw), "-af", af, *codec_args, str(tmp_out)])
+        if not tmp_out.exists() or tmp_out.stat().st_size == 0:
+            raise RuntimeError(f"ffmpeg produced an empty output file: {tmp_out}")
+        os.replace(tmp_out, output_path)
+    except Exception:
+        if tmp_out.exists():
+            tmp_out.unlink(missing_ok=True)
+        raise
 
     if work_dir is None:
         shutil.rmtree(tmp, ignore_errors=True)

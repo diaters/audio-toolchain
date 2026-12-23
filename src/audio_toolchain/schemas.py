@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import warnings
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -138,10 +139,22 @@ class VoiceRegistry:
             default_voice=str(data.get("default_voice") or (next(iter(voices)) if voices else "")),
         )
 
-    def resolve(self, speaker_or_voice: str) -> VoiceProfile:
+    def resolve(self, speaker_or_voice: str, *, strict: bool = False) -> VoiceProfile:
         if speaker_or_voice in self.voices:
             return self.voices[speaker_or_voice]
+        if strict:
+            raise KeyError(
+                f"Voice '{speaker_or_voice}' not found in registry (strict mode). "
+                f"Available voices: {sorted(self.voices.keys())}"
+            )
         if self.default_voice and self.default_voice in self.voices:
+            warnings.warn(
+                f"Voice '{speaker_or_voice}' not found in voices.yaml; "
+                f"falling back to default_voice '{self.default_voice}'. "
+                f"Available voices: {sorted(self.voices.keys())}",
+                UserWarning,
+                stacklevel=2,
+            )
             return self.voices[self.default_voice]
         raise KeyError(
             f"Voice '{speaker_or_voice}' not found in registry. "

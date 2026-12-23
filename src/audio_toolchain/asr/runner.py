@@ -9,7 +9,15 @@ from pathlib import Path
 from typing import Any
 
 from audio_toolchain.paths import WorkspacePaths
-from audio_toolchain.schemas import ASRJob, SUPPORTED_AUDIO_EXTENSIONS, dump_json
+from audio_toolchain.queue import (
+    asr_queue,
+    list_queue_items,
+    recover_processing as _recover_processing,
+    retry_failed as _retry_failed,
+    safe_move,
+    write_session_log,
+)
+from audio_toolchain.schemas import ASRJob, dump_json
 
 from .downloader import resolve_asr_audio
 from .formatter import format_markdown, format_srt, parse_funasr_result
@@ -111,6 +119,27 @@ class FunASRRunner:
             )
         return self._model_no_spk
 
+    def preflight(self, *, load_model: bool = True, enable_diarization: bool = True) -> dict[str, Any]:
+        """Validate environment dependencies and optionally warm up the FunASR model."""
+        if not shutil.which("ffmpeg"):
+            raise RuntimeError("ffmpeg is required for ASR audio conversion but was not found on PATH.")
+        import importlib.util
+
+        if importlib.util.find_spec("funasr") is None:
+            raise RuntimeError("Missing required package 'funasr'. Install with `pip install 'audio-toolchain[asr]'`.")
+        if self.hub == "ms" and importlib.util.find_spec("modelscope") is None:
+            raise RuntimeError(
+                "Missing required package 'modelscope' for hub='ms'. "
+                "Install `modelscope` or switch to hub='hf'."
+            )
+        if load_model:
+            self._get_model(enable_diarization)
+        return {
+            "hub": self.hub,
+            "device": self.device,
+            "model_loaded": (self._model_with_spk is not None or self._model_no_spk is not None),
+        }
+
     def run_job(self, job: ASRJob, *, work_dir: Path | None = None) -> dict[str, Path]:
         """Execute a single ASRJob and write Markdown, JSON, and optional SRT outputs."""
         tmp_dir = work_dir or (self.paths.asr_processing / job.job_id)
@@ -157,30 +186,52 @@ class FunASRRunner:
 
         return written
 
-    def process_inbox(self, *, cleanup_work_dir: bool = True) -> list[dict[str, Any]]:
+    def process_inbox(
+        self,
+        *,
+        cleanup_work_dir: bool = True,
+        recover_processing: bool = True,
+        retry_failed: bool = False,
+    ) -> list[dict[str, Any]]:
         """Process all pending job files and audio files in `asr/inbox`."""
         self.paths.ensure_dirs()
-        candidates = sorted(
-            p
-            for p in self.paths.asr_inbox.iterdir()
-            if p.is_file()
-            and not p.name.startswith(".")
-            and (
-                p.suffix.lower() in {".json", ".yaml", ".yml"}
-                or p.suffix.lower() in SUPPORTED_AUDIO_EXTENSIONS
+        queue = asr_queue(self.paths)
+        recovered = _recover_processing(queue) if recover_processing else []
+        requeued = _retry_failed(queue) if retry_failed else []
+        if recovered:
+            print(f"[asr] recovered from processing/: {recovered}")
+        if requeued:
+            print(f"[asr] requeued from failed/: {requeued}")
+
+        candidates = list_queue_items(queue.inbox, queue.extensions)
+        if not candidates:
+            return []
+
+        try:
+            self.preflight(load_model=True)
+        except Exception as exc:
+            write_session_log(
+                self.paths.root / "asr",
+                {
+                    "pipeline": "asr",
+                    "status": "preflight_failed",
+                    "error": str(exc),
+                    "recovered": recovered,
+                    "requeued": requeued,
+                    "results": [],
+                },
             )
-        )
+            raise
+
         results: list[dict[str, Any]] = []
         for entry in candidates:
-            work_item = self.paths.asr_processing / entry.name
-            shutil.move(str(entry), str(work_item))
+            work_item = safe_move(entry, queue.processing, overwrite=True)
+            tmp_dir: Path | None = None
             try:
                 job = ASRJob.from_file(work_item)
-                tmp_dir = self.paths.asr_processing / f"_tmp_{job.job_id}"
+                tmp_dir = queue.processing / f"_tmp_{job.job_id}"
                 outputs = self.run_job(job, work_dir=tmp_dir)
-                if cleanup_work_dir and tmp_dir.exists():
-                    shutil.rmtree(tmp_dir, ignore_errors=True)
-                shutil.move(str(work_item), str(self.paths.asr_done / entry.name))
+                safe_move(work_item, queue.done, overwrite=True)
                 results.append(
                     {
                         "job_id": job.job_id,
@@ -189,8 +240,22 @@ class FunASRRunner:
                     }
                 )
             except Exception as exc:
-                err_log = self.paths.asr_failed / f"{entry.stem}.error.txt"
+                err_log = queue.failed / f"{entry.stem}.error.txt"
                 err_log.write_text(traceback.format_exc(), encoding="utf-8")
-                shutil.move(str(work_item), str(self.paths.asr_failed / entry.name))
+                safe_move(work_item, queue.failed, overwrite=True)
                 results.append({"job_id": entry.stem, "status": "failed", "error": str(exc)})
+            finally:
+                if cleanup_work_dir and tmp_dir is not None and tmp_dir.exists():
+                    shutil.rmtree(tmp_dir, ignore_errors=True)
+
+        write_session_log(
+            self.paths.root / "asr",
+            {
+                "pipeline": "asr",
+                "status": "completed" if all(r["status"] == "done" for r in results) else "completed_with_errors",
+                "recovered": recovered,
+                "requeued": requeued,
+                "results": results,
+            },
+        )
         return results
