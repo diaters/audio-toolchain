@@ -1,0 +1,23 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+dist/
+build/
+.DS_Store
+
+# Local runtime artifacts / audio outputs
+*.wav
+*.mp3
+*.m4a
+*.mp4
+*.flac
+*.ogg
+*.srt
+!configs/**
+work/
+outputs/
+cache/
+.env

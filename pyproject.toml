@@ -1,0 +1,37 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "audio-toolchain"
+version = "0.1.0"
+description = "Colab-powered FunASR (Audio→Text) & CosyVoice 3 (Text→Audio) toolchain for podcast workflows."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "pyyaml>=6.0",
+]
+
+[project.optional-dependencies]
+asr = [
+    "funasr>=1.1.0",
+    "modelscope>=1.14.0",
+    "yt-dlp>=2024.10.0",
+]
+tts = [
+    "soundfile>=0.12.1",
+    "numpy>=1.24.0",
+]
+dev = [
+    "pytest>=8.0",
+]
+
+[project.scripts]
+atc = "audio_toolchain.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

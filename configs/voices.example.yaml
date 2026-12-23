@@ -1,0 +1,14 @@
+default_voice: host_a
+voices:
+  host_a:
+    prompt_audio: host_a.wav
+    prompt_text: "大家好，欢迎收听今天的科技播客，我是主播小北。"
+    description: "主播声音（建议 5~15 秒无背景音清晰人声，24kHz WAV）"
+    default_instruct: ""
+    default_speed: 1.0
+  guest_b:
+    prompt_audio: guest_b.wav
+    prompt_text: "很高兴今天能来和大家聊聊这个话题。"
+    description: "嘉宾声音"
+    default_instruct: "语气自然亲切，像播客对谈一样放松"
+    default_speed: 1.0

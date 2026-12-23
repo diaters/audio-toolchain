@@ -1,0 +1,24 @@
+job_id: ep001_self_made
+title: "第001期：如何用 Colab 搭建自己的音频工具链"
+speaker_voices:
+  主播: host_a
+  嘉宾: guest_b
+post:
+  output_format: mp3
+  sample_rate: 24000
+  target_lufs: -16.0
+  normalize_loudness: true
+  intro_bgm: "" # 可填入 tts/bgm/ 下的文件名，例如 intro.mp3
+  outro_bgm: ""
+  bgm_gain_db: -12.0
+  default_pause_ms: 350
+  speaker_change_pause_ms: 550
+segments:
+  - speaker: 主播
+    text: "大家好，欢迎来到今天的节目！这一期我们来聊聊如何用 Colab 搭建播客转写和合成工具链。"
+    instruct: "语气轻松热情，开场有感染力"
+  - speaker: 嘉宾
+    text: "没错，其实只要把 FunASR 和 CosyVoice 3 拆成两个独立的 Notebook，再通过 Google Drive 共享目录，就能非常省算力。"
+    pause_after_ms: 600
+  - speaker: 主播
+    text: "那我们马上开始吧！"

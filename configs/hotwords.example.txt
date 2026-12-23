@@ -1,0 +1,7 @@
+# FunASR 热词表（每行一个专有名词，# 开头为注释）
+FunASR
+CosyVoice
+CAM++
+播客
+大模型
+Agent

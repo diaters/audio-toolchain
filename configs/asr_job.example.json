@@ -1,0 +1,16 @@
+{
+  "job_id": "ep001_demo",
+  "source": "https://example.com/podcast/ep001.mp3",
+  "title": "第001期：示例播客单集",
+  "language": "auto",
+  "enable_diarization": true,
+  "output_srt": false,
+  "hotwords": ["FunASR", "CosyVoice 3"],
+  "speaker_map": {
+    "spk_0": "主播",
+    "spk_1": "嘉宾"
+  },
+  "metadata": {
+    "show": "我的播客订阅"
+  }
+}
