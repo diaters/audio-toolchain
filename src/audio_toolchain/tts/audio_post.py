@@ -169,7 +169,7 @@ def stitch_podcast_audio(
     )
     tmp_out = output_path.with_name(f".{output_path.name}.tmp.{post.output_format}")
     try:
-        _run_ffmpeg(["-i", str(stitched_raw), "-af", af, *codec_args, str(tmp_out)])
+        _run_ffmpeg(["-i", str(stitched_raw), "-af", af, "-ar", str(post.sample_rate), *codec_args, str(tmp_out)])
         if not tmp_out.exists() or tmp_out.stat().st_size == 0:
             raise RuntimeError(f"ffmpeg produced an empty output file: {tmp_out}")
         os.replace(tmp_out, output_path)

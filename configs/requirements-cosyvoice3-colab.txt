@@ -14,6 +14,8 @@ omegaconf>=2.3.0
 onnxruntime>=1.18.0
 openai-whisper>=20231117
 soundfile>=0.12.1
-transformers>=4.44.0
+# Pinned to 4.51.3 to avoid CosyVoice 2/3 attention mask truncation bug on transformers >= 4.53
+# (see QwenAudio/CosyVoice#1953)
+transformers==4.51.3
 wetext>=0.0.4
 x-transformers>=2.0.0
