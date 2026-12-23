@@ -1,9 +1,10 @@
 import json
+import os
 import subprocess
 import sys
 import wave
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -19,7 +20,7 @@ from audio_toolchain.queue import (
     safe_move,
     tts_queue,
 )
-from audio_toolchain.schemas import VoiceRegistry
+from audio_toolchain.schemas import ASRJob, TTSScript, TTSSegment, VoiceRegistry
 from audio_toolchain.tts import audio_post
 from audio_toolchain.tts.runner import (
     COSYVOICE3_REQUIRED_FILES,
@@ -236,22 +237,106 @@ def test_cli_status_retry_and_doctor(tmp_path: Path, capsys) -> None:
     assert "cosyvoice3_model" in doc_out
 
 
-def test_tts_notebook_uses_slim_requirements_not_upstream() -> None:
+def test_colab_ssh_setup_scripts_and_no_notebooks() -> None:
     repo_root = Path(__file__).resolve().parent.parent
+    assert not (repo_root / "notebooks").exists()
+
     req_file = repo_root / "configs" / "requirements-cosyvoice3-colab.txt"
     assert req_file.is_file()
     req_text = req_file.read_text(encoding="utf-8")
     assert "grpcio" not in req_text.lower() or "excludes" in req_text.lower()
     assert "HyperPyYAML" in req_text
 
-    nb = json.loads((repo_root / "notebooks" / "tts_cosyvoice3.ipynb").read_text(encoding="utf-8"))
-    all_src = "\n".join("".join(c["source"]) for c in nb["cells"])
-    assert "requirements-cosyvoice3-colab.txt" in all_src
-    assert "CosyVoice/requirements.txt" not in all_src
-    assert "RETRY_FAILED" in all_src
-    assert "STRICT_VOICES" in all_src
-    assert "is_cosyvoice_model_complete" in all_src
+    asr_script = repo_root / "scripts" / "setup_asr.sh"
+    tts_script = repo_root / "scripts" / "setup_tts.sh"
+    for script in (asr_script, tts_script):
+        assert script.is_file()
+        assert os.access(script, os.X_OK)
+        res = subprocess.run(["bash", "-n", str(script)], capture_output=True, text=True)
+        assert res.returncode == 0, res.stderr
 
-    asr_nb = json.loads((repo_root / "notebooks" / "asr_funasr.ipynb").read_text(encoding="utf-8"))
-    asr_src = "\n".join("".join(c["source"]) for c in asr_nb["cells"])
-    assert "RETRY_FAILED" in asr_src
+    tts_src = tts_script.read_text(encoding="utf-8")
+    assert "requirements-cosyvoice3-colab.txt" in tts_src
+    assert '4.51.3' in tts_src
+    assert "is_cosyvoice_model_complete" in tts_src
+    assert "pip install -r" not in tts_src or "CosyVoice/requirements.txt" not in tts_src
+
+    skill_src = (repo_root / "SKILL.md").read_text(encoding="utf-8")
+    assert "colab ssh" in skill_src
+    assert "colab stop" in skill_src
+    assert "Single active Colab session" in skill_src
+
+
+def test_runners_support_output_dir_and_custom_voices_manifest(tmp_path: Path) -> None:
+    paths = WorkspacePaths.from_root(tmp_path / "ws").ensure_dirs()
+
+    # ASR run_job writes into explicit output_dir
+    asr_out = tmp_path / "custom_asr_out"
+    fake_wav = tmp_path / "sample.wav"
+    _write_minimal_wav(fake_wav)
+    fake_model = MagicMock()
+    fake_model.generate.return_value = [{"text": "你好世界", "sentence_info": []}]
+    asr_runner = FunASRRunner(paths, hub="hf")
+    with (
+        patch("audio_toolchain.asr.runner.resolve_asr_audio", return_value=fake_wav),
+        patch.object(asr_runner, "_get_model", return_value=fake_model),
+    ):
+        written = asr_runner.run_job(
+            ASRJob(job_id="j1", source="https://example.com/a.mp3", output_srt=True),
+            output_dir=asr_out,
+        )
+    assert written["json"] == asr_out / "j1.json"
+    assert written["markdown"] == asr_out / "j1.md"
+    assert written["srt"] == asr_out / "j1.srt"
+    assert written["markdown"].is_file()
+
+    # TTS preflight validates custom voices_manifest and run_script resolves relative audio & output_dir
+    custom_voices_dir = tmp_path / "custom_voices"
+    custom_voices_dir.mkdir()
+    _write_minimal_wav(custom_voices_dir / "v1.wav")
+    manifest = custom_voices_dir / "voices.yaml"
+    manifest.write_text(
+        "default_voice: v1\n"
+        "voices:\n"
+        "  v1:\n"
+        "    prompt_audio: v1.wav\n"
+        "    prompt_text: 你好\n",
+        encoding="utf-8",
+    )
+    model_dir = tmp_path / "cv3"
+    model_dir.mkdir()
+    for name in COSYVOICE3_REQUIRED_FILES:
+        (model_dir / name).write_bytes(b"ok")
+
+    tts_runner = CosyVoice3Runner(paths, model_dir=model_dir)
+    with patch("audio_toolchain.tts.runner.shutil.which", return_value="/usr/bin/ffmpeg"):
+        info = tts_runner.preflight(load_model=False, voices_manifest=manifest)
+    assert info["voices"] == ["v1"]
+
+    tts_out = tmp_path / "custom_tts_out"
+    reg = VoiceRegistry.from_file(manifest)
+    script = TTSScript(
+        job_id="t1",
+        title="Test",
+        segments=[TTSSegment(text="测试语音", speaker="v1")],
+    )
+
+    def _fake_synth(seg, voice, out_wav, *, voices_dir=None):
+        assert voices_dir == custom_voices_dir
+        assert tts_runner._resolve_prompt_audio(voice, voices_dir=voices_dir) == custom_voices_dir / "v1.wav"
+        _write_minimal_wav(out_wav)
+        return out_wav, False
+
+    def _fake_stitch(seg_wavs, pauses_ms, output_path, post, bgm_dir=None):
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_bytes(b"mp3")
+        return output_path
+
+    with (
+        patch.object(tts_runner, "_synthesize_segment", side_effect=_fake_synth),
+        patch("audio_toolchain.tts.runner.stitch_podcast_audio", side_effect=_fake_stitch),
+    ):
+        out_files = tts_runner.run_script(script, registry=reg, output_dir=tts_out, voices_dir=custom_voices_dir)
+    assert out_files["audio"] == tts_out / "t1.mp3"
+    assert out_files["script"] == tts_out / "t1.script.json"
+    assert out_files["audio"].is_file()

@@ -127,6 +127,12 @@ class CosyVoice3Runner:
     def _get_model(self) -> Any:
         if self._model is not None:
             return self._model
+        # Auto-wire CosyVoice source paths so fresh `colab ssh -- atc tts ...` processes
+        # can import `cosyvoice` without persistent Jupyter kernel state.
+        cv_dir = Path(os.environ.get("COSYVOICE_DIR", "/content/CosyVoice"))
+        for candidate in (cv_dir, cv_dir / "third_party" / "Matcha-TTS"):
+            if candidate.is_dir() and str(candidate) not in sys.path:
+                sys.path.append(str(candidate))
         _ensure_modelscope_shim(self.model_dir)
         from cosyvoice.cli.cosyvoice import AutoModel  # type: ignore[import-not-found]
 
@@ -134,15 +140,21 @@ class CosyVoice3Runner:
         self._sample_rate = int(getattr(self._model, "sample_rate", 24000))
         return self._model
 
-    def preflight(self, *, load_model: bool = True) -> dict[str, Any]:
-        """Validate environment, voices registry, and model completeness before touching inbox."""
+    def preflight(
+        self,
+        *,
+        load_model: bool = True,
+        voices_manifest: Path | None = None,
+    ) -> dict[str, Any]:
+        """Validate environment, voices registry, and model completeness before synthesis."""
         if not shutil.which("ffmpeg"):
             raise RuntimeError("ffmpeg is required for TTS post-processing but was not found on PATH.")
 
-        registry = VoiceRegistry.from_file(self.paths.voices_manifest())
+        manifest_path = Path(voices_manifest).expanduser().resolve() if voices_manifest else self.paths.voices_manifest()
+        registry = VoiceRegistry.from_file(manifest_path)
         if not registry.voices:
             raise RuntimeError(
-                f"No voices configured in {self.paths.voices_manifest()}. "
+                f"No voices configured in {manifest_path}. "
                 "Add at least one reference voice before running TTS."
             )
 
@@ -162,9 +174,13 @@ class CosyVoice3Runner:
             "model_loaded": self._model is not None,
         }
 
-    def _resolve_prompt_audio(self, profile: VoiceProfile) -> Path:
+    def _resolve_prompt_audio(self, profile: VoiceProfile, *, voices_dir: Path | None = None) -> Path:
         p = Path(profile.prompt_audio)
         if not p.is_absolute():
+            if voices_dir is not None:
+                candidate = Path(voices_dir) / profile.prompt_audio
+                if candidate.exists():
+                    return candidate
             p = self.paths.tts_voices / profile.prompt_audio
         if not p.exists():
             raise FileNotFoundError(
@@ -177,6 +193,8 @@ class CosyVoice3Runner:
         segment: TTSSegment,
         voice: VoiceProfile,
         out_wav: Path,
+        *,
+        voices_dir: Path | None = None,
     ) -> tuple[Path, bool]:
         """Synthesize a single segment with CosyVoice 3 atomically (returns path, cache_hit)."""
         if out_wav.exists():
@@ -189,7 +207,7 @@ class CosyVoice3Runner:
         import torchaudio  # type: ignore[import-not-found]
 
         model = self._get_model()
-        prompt_audio = str(self._resolve_prompt_audio(voice))
+        prompt_audio = str(self._resolve_prompt_audio(voice, voices_dir=voices_dir))
         instruct = (segment.instruct or voice.default_instruct).strip()
         speed = segment.speed if segment.speed != 1.0 else voice.default_speed
 
@@ -244,6 +262,8 @@ class CosyVoice3Runner:
         *,
         registry: VoiceRegistry | None = None,
         use_cache: bool = True,
+        output_dir: Path | None = None,
+        voices_dir: Path | None = None,
     ) -> dict[str, Path]:
         """Synthesize all segments in a TTSScript and stitch into a final podcast file."""
         voice_registry = registry or VoiceRegistry.from_file(self.paths.voices_manifest())
@@ -255,7 +275,7 @@ class CosyVoice3Runner:
         for seg in script.segments:
             voice_id = script.resolve_voice_id(seg)
             voice = voice_registry.resolve(voice_id, strict=self.strict_voices)
-            self._resolve_prompt_audio(voice)
+            self._resolve_prompt_audio(voice, voices_dir=voices_dir)
             resolved_voices.append(voice)
 
         seg_wavs: list[Path] = []
@@ -268,13 +288,13 @@ class CosyVoice3Runner:
             seg_path = job_cache_dir / f"{idx:04d}_{key}.wav"
             if not use_cache and seg_path.exists():
                 seg_path.unlink()
-            _, cached = self._synthesize_segment(seg, voice, seg_path)
+            _, cached = self._synthesize_segment(seg, voice, seg_path, voices_dir=voices_dir)
             status = "cached" if cached else "synthesized"
             print(f"[{script.job_id}] ({idx + 1}/{total}) {status}: {seg.speaker} ({len(seg.text)} chars)")
             seg_wavs.append(seg_path)
             pauses_ms.append(seg.pause_after_ms)
 
-        out_dir = self.paths.tts_outputs / script.job_id
+        out_dir = Path(output_dir).expanduser().resolve() if output_dir else (self.paths.tts_outputs / script.job_id)
         out_dir.mkdir(parents=True, exist_ok=True)
         final_audio = out_dir / f"{script.job_id}.{script.post.output_format}"
         stitch_podcast_audio(

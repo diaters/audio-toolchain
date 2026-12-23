@@ -1,4 +1,4 @@
-"""FunASR runner and Google Drive batch queue processor."""
+"""FunASR runner and local/Colab VM batch queue processor."""
 
 from __future__ import annotations
 
@@ -88,7 +88,7 @@ class FunASRRunner:
         self._model_with_spk: Any = None
         self._model_no_spk: Any = None
 
-        # Redirect ModelScope / HF caches to Google Drive for fast cold starts
+        # Redirect ModelScope / HF caches into the workspace cache directory
         self.paths.ensure_dirs()
         os.environ.setdefault("MODELSCOPE_CACHE", str(self.paths.cache_modelscope))
         os.environ.setdefault("HF_HOME", str(self.paths.cache_huggingface))
@@ -140,7 +140,13 @@ class FunASRRunner:
             "model_loaded": (self._model_with_spk is not None or self._model_no_spk is not None),
         }
 
-    def run_job(self, job: ASRJob, *, work_dir: Path | None = None) -> dict[str, Path]:
+    def run_job(
+        self,
+        job: ASRJob,
+        *,
+        work_dir: Path | None = None,
+        output_dir: Path | None = None,
+    ) -> dict[str, Path]:
         """Execute a single ASRJob and write Markdown, JSON, and optional SRT outputs."""
         tmp_dir = work_dir or (self.paths.asr_processing / job.job_id)
         tmp_dir.mkdir(parents=True, exist_ok=True)
@@ -167,7 +173,7 @@ class FunASRRunner:
             metadata=job.metadata,
         )
 
-        out_dir = self.paths.asr_outputs / job.job_id
+        out_dir = Path(output_dir).expanduser().resolve() if output_dir else (self.paths.asr_outputs / job.job_id)
         out_dir.mkdir(parents=True, exist_ok=True)
         written: dict[str, Path] = {}
 

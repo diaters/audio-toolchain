@@ -1,16 +1,18 @@
-"""Shared Google Drive workspace directory specification and helpers."""
+"""Local and Colab VM workspace directory specification and helpers."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
 
-DEFAULT_DRIVE_ROOT = Path("/content/drive/MyDrive/audio_toolchain")
+DEFAULT_WORK_ROOT = Path("/content/audio_toolchain_work")
+# Backwards-compatible alias for older scripts/imports.
+DEFAULT_DRIVE_ROOT = DEFAULT_WORK_ROOT
 
 
 @dataclass(frozen=True)
 class WorkspacePaths:
-    """Canonical directory layout shared between local CLI and Colab notebooks."""
+    """Canonical directory layout shared between local CLI and Colab VM sessions."""
 
     root: Path
 
@@ -41,7 +43,7 @@ class WorkspacePaths:
     hotwords: Path
 
     @classmethod
-    def from_root(cls, root: str | Path = DEFAULT_DRIVE_ROOT) -> "WorkspacePaths":
+    def from_root(cls, root: str | Path = DEFAULT_WORK_ROOT) -> "WorkspacePaths":
         base = Path(root).expanduser().resolve()
         return cls(
             root=base,
